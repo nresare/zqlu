@@ -28,14 +28,8 @@ fn serialise_ecdsa(key: &EcdsaPublicKey, buf: &mut BytesMut) -> Result<ZqluKeyTy
 }
 
 fn serialise_rsa(key: &RsaPublicKey, buf: &mut BytesMut) -> Result<ZqluKeyType, ZqluError> {
-    let exponent = key
-        .e
-        .as_positive_bytes()
-        .ok_or_else(|| ZqluError::InvalidInput("RSA exponent must be positive".into()))?;
-    let modulus = key
-        .n
-        .as_positive_bytes()
-        .ok_or_else(|| ZqluError::InvalidInput("RSA modulus must be positive".into()))?;
+    let exponent = key.e().as_bytes();
+    let modulus = key.n().as_bytes();
 
     if exponent == RSA_F4 {
         let key_type = match modulus.len() {
