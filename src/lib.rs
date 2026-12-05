@@ -11,10 +11,10 @@ use num_enum::TryFromPrimitive;
 use p256::NistP256;
 use p256::elliptic_curve::pkcs8::der::Document;
 use p256::elliptic_curve::pkcs8::{DecodePublicKey, SubjectPublicKeyInfoRef};
-use p256::elliptic_curve::sec1::{FromEncodedPoint, ToEncodedPoint};
+use p256::elliptic_curve::sec1::{FromSec1Point, ToSec1Point};
 use p384::NistP384;
 use p521::NistP521;
-use primeorder::elliptic_curve::sec1::{EncodedPoint, ModulusSize};
+use primeorder::elliptic_curve::sec1::{ModulusSize, Sec1Point};
 use primeorder::elliptic_curve::{CurveArithmetic, FieldBytesSize};
 use primeorder::{AffinePoint, PrimeCurveParams};
 use ssh_key::public::{EcdsaPublicKey, RsaPublicKey};
@@ -233,7 +233,7 @@ fn parse_ed25519_pem_public_key(input: &str) -> Result<PublicKey, ZqluError> {
 fn parse_p256_pem_public_key(input: &str) -> Result<PublicKey, ZqluError> {
     let key = p256::PublicKey::from_public_key_pem(input)
         .map_err(|err| ZqluError::InvalidInput(format!("Failed to parse PEM public key: {err}")))?;
-    let encoded = key.to_encoded_point(false);
+    let encoded = key.to_sec1_point(false);
     let key = EcdsaPublicKey::from_sec1_bytes(encoded.as_bytes()).map_err(|err| {
         ZqluError::InvalidInput(format!("Failed to parse SEC1 public key: {err}"))
     })?;
@@ -243,7 +243,7 @@ fn parse_p256_pem_public_key(input: &str) -> Result<PublicKey, ZqluError> {
 fn parse_p384_pem_public_key(input: &str) -> Result<PublicKey, ZqluError> {
     let key = p384::PublicKey::from_public_key_pem(input)
         .map_err(|err| ZqluError::InvalidInput(format!("Failed to parse PEM public key: {err}")))?;
-    let encoded = key.to_encoded_point(false);
+    let encoded = key.to_sec1_point(false);
     let key = EcdsaPublicKey::from_sec1_bytes(encoded.as_bytes()).map_err(|err| {
         ZqluError::InvalidInput(format!("Failed to parse SEC1 public key: {err}"))
     })?;
@@ -253,7 +253,7 @@ fn parse_p384_pem_public_key(input: &str) -> Result<PublicKey, ZqluError> {
 fn parse_p521_pem_public_key(input: &str) -> Result<PublicKey, ZqluError> {
     let key = p521::PublicKey::from_public_key_pem(input)
         .map_err(|err| ZqluError::InvalidInput(format!("Failed to parse PEM public key: {err}")))?;
-    let encoded = key.to_encoded_point(false);
+    let encoded = key.to_sec1_point(false);
     let key = EcdsaPublicKey::from_sec1_bytes(encoded.as_bytes()).map_err(|err| {
         ZqluError::InvalidInput(format!("Failed to parse SEC1 public key: {err}"))
     })?;
@@ -306,11 +306,13 @@ fn rsa_from_fixed_modulus(modulus: &[u8], expected_len: usize) -> Result<PublicK
         bail_ii!("Invalid RSA modulus length")
     }
 
-    let e = Mpint::from_positive_bytes(&[0x01, 0x00, 0x01])
+    let e = Mpint::from_bytes(&[0x01, 0x00, 0x01])
         .map_err(|err| ZqluError::InvalidInput(format!("Invalid RSA exponent: {err}")))?;
-    let n = Mpint::from_positive_bytes(modulus)
+    let n = Mpint::from_bytes(modulus)
         .map_err(|err| ZqluError::InvalidInput(format!("Invalid RSA modulus: {err}")))?;
-    Ok(PublicKey::from(RsaPublicKey { e, n }))
+    let key = RsaPublicKey::new(e, n)
+        .map_err(|err| ZqluError::InvalidInput(format!("Invalid RSA public key: {err}")))?;
+    Ok(PublicKey::from(key))
 }
 
 fn rsa_from_length_value(mut key: &[u8]) -> Result<PublicKey, ZqluError> {
@@ -321,11 +323,13 @@ fn rsa_from_length_value(mut key: &[u8]) -> Result<PublicKey, ZqluError> {
         bail_ii!("Trailing data in RSA key")
     }
 
-    let e = Mpint::from_positive_bytes(exponent)
+    let e = Mpint::from_bytes(exponent)
         .map_err(|err| ZqluError::InvalidInput(format!("Invalid RSA exponent: {err}")))?;
-    let n = Mpint::from_positive_bytes(modulus)
+    let n = Mpint::from_bytes(modulus)
         .map_err(|err| ZqluError::InvalidInput(format!("Invalid RSA modulus: {err}")))?;
-    Ok(PublicKey::from(RsaPublicKey { e, n }))
+    let key = RsaPublicKey::new(e, n)
+        .map_err(|err| ZqluError::InvalidInput(format!("Invalid RSA public key: {err}")))?;
+    Ok(PublicKey::from(key))
 }
 
 fn read_length_value<'a>(input: &mut &'a [u8], field_name: &str) -> Result<&'a [u8], ZqluError> {
@@ -383,22 +387,22 @@ fn read_varint(input: &mut &[u8]) -> Result<usize, ZqluError> {
     bail_ii!("Truncated RSA length varint")
 }
 
-fn decompress<C>(x: &[u8], y_is_even: bool) -> Result<EncodedPoint<C>, ZqluError>
+fn decompress<C>(x: &[u8], y_is_even: bool) -> Result<Sec1Point<C>, ZqluError>
 where
     C: PrimeCurveParams + CurveArithmetic,
-    AffinePoint<C>: FromEncodedPoint<C> + ToEncodedPoint<C>,
+    AffinePoint<C>: FromSec1Point<C> + ToSec1Point<C>,
     FieldBytesSize<C>: ModulusSize,
 {
     let mut compressed = Vec::with_capacity(x.len() + 1);
     compressed.push(if y_is_even { 0x02 } else { 0x03 });
     compressed.extend_from_slice(x);
 
-    let encoded = EncodedPoint::<C>::from_bytes(compressed)
+    let encoded = Sec1Point::<C>::from_bytes(compressed)
         .map_err(|_| ZqluError::InvalidInput("Invalid key data".into()))?;
-    let point: AffinePoint<C> = AffinePoint::from_encoded_point(&encoded)
+    let point: AffinePoint<C> = AffinePoint::from_sec1_point(&encoded)
         .into_option()
         .ok_or(ZqluError::InvalidInput("Invalid key data".into()))?;
-    Ok(point.to_encoded_point(false))
+    Ok(point.to_sec1_point(false))
 }
 
 fn validate_crc(zqlu_key_type: ZqluKeyType, key_and_checksum: &[u8]) -> Result<(), ZqluError> {
